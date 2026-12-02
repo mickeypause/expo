@@ -13,18 +13,17 @@ internal enum EventEmitterMethods {
     on coreObject: borrowing JavaScriptObject,
     in runtime: JavaScriptRuntime
   ) throws -> JavaScriptFunction {
-    let eventEmitterClass = try runtime.createClass(name: "EventEmitter") { [weak runtime] this, arguments in
+    let eventEmitterClass = try runtime.createClass(name: "EventEmitter") { this, arguments, result, runtime in
       // The old event emitter wrapped the native module that its constructor got. A module is an event emitter now,
       // so the constructor returns an event emitter that it gets.
-      if arguments.count > 0 && arguments[0].isObject() {
-        guard let runtime else {
-          throw Exceptions.RuntimeLost()
-        }
-        if try isInstance(arguments.unownedValue(at: 0), ofConstructorOf: this.asObject(), in: runtime) {
-          return arguments[0]
+      if arguments.count > 0 {
+        let firstArgument = arguments.borrowedValue(at: 0)
+        if firstArgument.isObject() {
+          if try isInstance(firstArgument, ofConstructorOf: this.asObject(in: runtime), in: runtime) {
+            result.emplace(firstArgument.copied(in: runtime))
+          }
         }
       }
-      return this
     }
     try install(on: eventEmitterClass.asObject().getPropertyAsObject("prototype"), in: runtime)
     coreObject.setProperty("EventEmitter", value: eventEmitterClass.asValue())
@@ -93,15 +92,15 @@ internal enum EventEmitterMethods {
   /// `nativeAddListener(emitter, eventName, listener)`, which `addListener` calls.
   @JavaScriptActor
   private static func nativeAddListener(
-    this _: borrowing JavaScriptUnownedValue,
+    this _: borrowing JavaScriptBorrowedValue,
     arguments: consuming JavaScriptValuesBuffer,
     result _: borrowing JavaScriptValue.Slot,
     runtime: borrowing JavaScriptRuntime
   ) throws {
-    let emitter = try arguments.unownedValue(at: 0).asObject(in: runtime)
-    let event = arguments.unownedValue(at: 1)
+    let emitter = try arguments.borrowedValue(at: 0).asObject(in: runtime)
+    let event = arguments.borrowedValue(at: 1)
     try requireString(event)
-    guard arguments.unownedValue(at: 2).isFunction() else {
+    guard arguments.borrowedValue(at: 2).isFunction() else {
       throw InvalidListenerException(try event.asString())
     }
     guard
@@ -151,13 +150,13 @@ internal enum EventEmitterMethods {
   /// `nativeRemoveListener(emitter, eventName, listener)`, which the `remove()` method of a subscription calls.
   @JavaScriptActor
   private static func nativeRemoveListener(
-    this _: borrowing JavaScriptUnownedValue,
+    this _: borrowing JavaScriptBorrowedValue,
     arguments: consuming JavaScriptValuesBuffer,
     result _: borrowing JavaScriptValue.Slot,
     runtime: borrowing JavaScriptRuntime
   ) throws {
-    let emitter = try arguments.unownedValue(at: 0).asObject(in: runtime)
-    let event = arguments.unownedValue(at: 1)
+    let emitter = try arguments.borrowedValue(at: 0).asObject(in: runtime)
+    let event = arguments.borrowedValue(at: 1)
     try requireString(event)
     try removeListener(functionAt: argumentPointer(at: 2, in: arguments), event: event, from: emitter, in: runtime)
   }
@@ -165,14 +164,14 @@ internal enum EventEmitterMethods {
   /// `emitter.removeListener(eventName, listener)`.
   @JavaScriptActor
   private static func removeListener(
-    this: borrowing JavaScriptUnownedValue,
+    this: borrowing JavaScriptBorrowedValue,
     arguments: consuming JavaScriptValuesBuffer,
     result _: borrowing JavaScriptValue.Slot,
     runtime: borrowing JavaScriptRuntime
   ) throws {
     try requireArguments(2, of: "removeListener", in: arguments)
     let emitter = try this.asObject(in: runtime)
-    let event = arguments.unownedValue(at: 0)
+    let event = arguments.borrowedValue(at: 0)
     try requireString(event)
     try removeListener(functionAt: argumentPointer(at: 1, in: arguments), event: event, from: emitter, in: runtime)
   }
@@ -180,14 +179,14 @@ internal enum EventEmitterMethods {
   /// `emitter.removeAllListeners(eventName)`.
   @JavaScriptActor
   private static func removeAllListeners(
-    this: borrowing JavaScriptUnownedValue,
+    this: borrowing JavaScriptBorrowedValue,
     arguments: consuming JavaScriptValuesBuffer,
     result _: borrowing JavaScriptValue.Slot,
     runtime: borrowing JavaScriptRuntime
   ) throws {
     try requireArguments(1, of: "removeAllListeners", in: arguments)
     let emitter = try this.asObject(in: runtime)
-    let event = arguments.unownedValue(at: 0)
+    let event = arguments.borrowedValue(at: 0)
     try requireString(event)
 
     guard
@@ -213,14 +212,14 @@ internal enum EventEmitterMethods {
   /// `emitter.emit(eventName, ...args)`.
   @JavaScriptActor
   private static func emit(
-    this: borrowing JavaScriptUnownedValue,
+    this: borrowing JavaScriptBorrowedValue,
     arguments: consuming JavaScriptValuesBuffer,
     result _: borrowing JavaScriptValue.Slot,
     runtime: borrowing JavaScriptRuntime
   ) throws {
     try requireArguments(1, of: "emit", in: arguments)
     let emitter = try this.asObject(in: runtime)
-    let event = arguments.unownedValue(at: 0)
+    let event = arguments.borrowedValue(at: 0)
     try requireString(event)
 
     guard let listeners = emitter.getNativeState(as: EventEmitterNativeState.self)?.listeners(in: runtime) else {
@@ -242,14 +241,14 @@ internal enum EventEmitterMethods {
   /// `emitter.listenerCount(eventName)`.
   @JavaScriptActor
   private static func listenerCount(
-    this: borrowing JavaScriptUnownedValue,
+    this: borrowing JavaScriptBorrowedValue,
     arguments: consuming JavaScriptValuesBuffer,
     result: borrowing JavaScriptValue.Slot,
     runtime: borrowing JavaScriptRuntime
   ) throws {
     try requireArguments(1, of: "listenerCount", in: arguments)
     let emitter = try this.asObject(in: runtime)
-    let event = arguments.unownedValue(at: 0)
+    let event = arguments.borrowedValue(at: 0)
     try requireString(event)
 
     let listeners = emitter.getNativeState(as: EventEmitterNativeState.self)?.listeners(in: runtime)
@@ -263,7 +262,7 @@ internal enum EventEmitterMethods {
   /// function rethrows it.
   @JavaScriptActor
   private static func isInstance(
-    _ value: borrowing JavaScriptUnownedValue,
+    _ value: borrowing JavaScriptBorrowedValue,
     ofConstructorOf object: borrowing JavaScriptObject,
     in runtime: JavaScriptRuntime
   ) throws -> Bool {
@@ -291,7 +290,7 @@ internal enum EventEmitterMethods {
   @JavaScriptActor
   private static func removeListener(
     functionAt functionPointer: UnsafeRawPointer,
-    event: borrowing JavaScriptUnownedValue,
+    event: borrowing JavaScriptBorrowedValue,
     from emitter: borrowing JavaScriptObject,
     in runtime: borrowing JavaScriptRuntime
   ) throws {
@@ -325,7 +324,7 @@ internal enum EventEmitterMethods {
   }
 
   /// Throws the error of `asString()` when the event name isn't a string, without decoding a string.
-  private static func requireString(_ event: borrowing JavaScriptUnownedValue) throws {
+  private static func requireString(_ event: borrowing JavaScriptBorrowedValue) throws {
     if !event.isString() {
       _ = try event.asString()
     }

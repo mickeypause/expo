@@ -175,7 +175,7 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
     self.longLivedState = LongLivedState(lock: runtime.scheduler.promiseStateLock, isDeferred: false)
     // Reject a non-thenable here rather than at the first `await()`, which is where the `then`
     // callbacks are actually installed (see `deferredPromiseForAwait()`).
-    _ = try object.getPropertyAsFunction(.cached(runtime, "then"))
+    _ = try object.getPropertyAsFunction(runtime.commonValues.thenPropName)
     longLivedState.object = object.asValue()
     // Register only after validation succeeds, so a failed initializer doesn't leave the state pinned
     // in the collection until teardown. Owns the promise's JSI values from here until teardown (see
@@ -440,8 +440,8 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
         throw JavaScriptCallback.RuntimeLostError()
       }
       let deferredPromise = DeferredPromise()
-      let onFulfilled = runtime.createFunction { [weak longLivedState, weak deferredPromise] this, arguments in
-        guard let deferredPromise else { return .undefined() }
+      let onFulfilled = runtime.createFunction { [weak longLivedState, weak deferredPromise] _, arguments, _, _ in
+        guard let deferredPromise else { return }
         // Both refs are made here, on the JavaScript thread: the copy for later `await()` calls clones
         // the value, and the refs let `DeferredPromise` carry it off the JavaScript thread.
         let value: JavaScriptValue = arguments.count > 0 ? arguments[0] : .undefined()
@@ -449,23 +449,21 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
         let settled = DeferredPromise.SettledValue(handOut: value.ref(), kept: kept)
         longLivedState?.settledValue = settled
         deferredPromise.resolve(settled)
-        return .undefined()
       }
-      let onRejected = runtime.createFunction { [weak deferredPromise] this, arguments in
-        guard let deferredPromise else { return .undefined() }
+      let onRejected = runtime.createFunction { [weak deferredPromise] _, arguments, _, runtime in
+        guard let deferredPromise else { return }
         // Wrap the rejection value into a `JavaScriptError` here, on the JavaScript thread,
         // since building the error touches the runtime.
         let reason: JavaScriptValue = arguments.count > 0 ? arguments[0] : .undefined()
         let error = JavaScriptError(runtime, value: reason)
         deferredPromise.reject(error)
-        return .undefined()
       }
       // Parameter packs take copyable elements only, so the callbacks travel as refs.
       let onFulfilledRef = onFulfilled.ref()
       let onRejectedRef = onRejected.ref()
       switch longLivedState.object {
       case .some(let object):
-        try object.getObject().callFunction(.cached(runtime, "then"), arguments: onFulfilledRef, onRejectedRef)
+        try object.getObject().callFunction(runtime.commonValues.thenPropName, arguments: onFulfilledRef, onRejectedRef)
       case .none:
         throw JavaScriptCallback.RuntimeLostError()
       }
@@ -499,7 +497,7 @@ extension JavaScriptRuntime {
         """
       ).getFunction()
     }
-    return try withCached(CacheKeys.deferredPromiseFactory, makeFactory) { (factory: borrowing JavaScriptFunction) in
+    return try withCachedFunction(.deferredPromiseFactory, makeFactory) { (factory: borrowing JavaScriptFunction) in
       return try factory.call().getArray()
     }
   }

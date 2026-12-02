@@ -4,27 +4,24 @@ internal import ExpoModulesJSI_Cxx
 import Foundation
 internal import jsi
 
-/// A non-owning, non-copyable `JavaScriptValue` that borrows a `facebook.jsi.Value` owned elsewhere —
-/// typically an argument still living in the `JavaScriptValuesBuffer` for the duration of a host
-/// function call.
+/// A non-owning, non-copyable view of a `facebook.jsi.Value` that someone else owns: for example an argument in the
+/// `JavaScriptValuesBuffer` of a host function call, the `this` value of that call, or a value that
+/// ``JavaScriptValue/withBorrowedValue(in:_:)`` lends.
 ///
-/// Unlike ``JavaScriptValue`` (a `final class` that owns its `jsi::Value`) and ``JavaScriptRef``
-/// (an owning reference that promotes a value to reference semantics so it *can* escape), an unowned
-/// value owns nothing: it borrows a `jsi::Value` whose lifetime is guaranteed by someone else. It
-/// exists to feed the argument-decode fast path, where wrapping each argument in a heap-allocated
-/// owning `JavaScriptValue` (ARC plus a real `jsi::Value` copy, per argument, per call) is pure
-/// overhead — `decode` only needs to *read* the argument long enough to extract a `Double`/`String`/etc.
+/// Unlike ``JavaScriptValue``, which owns its `jsi::Value`, and ``JavaScriptRef``, which keeps a value so that it can
+/// escape, a borrowed value owns nothing: its owner guarantees the lifetime of the `jsi::Value`. Host functions get
+/// `this` and their arguments as borrowed values, so a function that only reads them doesn't pay for an owning value (a
+/// `jsi::Value` copy) for each of them on each call. Decoding reads the value in place, and accessors such as
+/// ``getObject(in:)`` return a wrapper without making an owning value first.
 ///
-/// > Warning: Lifetime safety rests on convention, not the compiler. `~Copyable` prevents *aliasing*
-/// > the value but does not enforce that the owning buffer outlives it. Unlike Swift's `unowned(safe)`
-/// > class refs, there is no trap on use-after-free. The contract is "valid only within the synchronous
-/// > decode call, while the owner is alive" — which the buffer-driven decode path honors because it
-/// > reads the value inline on the JS thread before the buffer is torn down. Do not store, capture, or
-/// > escape it; call ``copied(in:)`` to materialize an owning value when escape is needed.
-// `@frozen` so client modules, which decode every `@JS` argument through an unowned value, know its
+/// > Warning: Lifetime safety rests on convention, not the compiler. `~Copyable` prevents aliasing the value, but it
+/// > doesn't make the owner outlive it. Unlike Swift's `unowned(safe)` class references, there is no trap on
+/// > use-after-free. The value is valid only during the call that lends it, while its owner is alive. Don't store,
+/// > capture, or escape it; call ``copied(in:)`` to get an owning value that can escape.
+// `@frozen` so client modules, which decode every `@JS` argument through a borrowed value, know its
 // size and that it is trivial to destroy, instead of asking the type's metadata accessor for both.
 @frozen
-public struct JavaScriptUnownedValue: ~Copyable {
+public struct JavaScriptBorrowedValue: ~Copyable {
   // MARK: - Layout
 
   // Every stored property below is part of the frozen layout: adding, removing or reordering one
@@ -157,7 +154,7 @@ public struct JavaScriptUnownedValue: ~Copyable {
   ///
   /// The returned object owns its `jsi::Object` and so may outlive this borrowed value; only the
   /// borrowed `jsi::Value` must not. Takes the ``JavaScriptRuntime`` wrapper because the object needs
-  /// it (the unowned value stores only the raw `IRuntime` to avoid per-call ARC); `runtime` must be
+  /// it (the borrowed value stores only the raw `IRuntime` to avoid per-call ARC); `runtime` must be
   /// the runtime that owns the borrowed value, same contract as ``copied(in:)``.
   public func getObject(in runtime: JavaScriptRuntime) -> JavaScriptObject {
     assert(isObject(), "Value is not an object")
@@ -288,7 +285,7 @@ public struct JavaScriptUnownedValue: ~Copyable {
   internal func forEachProperty(
     in runtime: borrowing JavaScriptRuntime,
     reserveCapacity: (Int) -> Void,
-    body: (String, borrowing JavaScriptUnownedValue) throws -> Void
+    body: (String, borrowing JavaScriptBorrowedValue) throws -> Void
   ) throws {
     guard pointer.pointee.isObject() else {
       throw JavaScriptValue.TypeError(type: JavaScriptObject.self)
@@ -307,7 +304,7 @@ public struct JavaScriptUnownedValue: ~Copyable {
         let name = expo.stringAtIndex(jsiRuntime, propertyNames, i)
         let property = object.getProperty(jsiRuntime, name)
         let swiftName = String(jsiString: name, in: jsiRuntime)
-        try withUnowned(property, in: jsiRuntime) { value in
+        try withBorrowed(property, in: jsiRuntime) { value in
           try body(swiftName, value)
         }
       }
@@ -434,11 +431,11 @@ public struct JavaScriptUnownedValue: ~Copyable {
   }
 }
 
-/// Lends a local `jsi::Value` as a `JavaScriptUnownedValue` for the duration of `body`.
-internal func withUnowned<R>(
+/// Lends a local `jsi::Value` as a `JavaScriptBorrowedValue` for the duration of `body`.
+internal func withBorrowed<R>(
   _ value: borrowing facebook.jsi.Value,
   in jsiRuntime: facebook.jsi.IRuntime,
-  _ body: (borrowing JavaScriptUnownedValue) throws -> R
+  _ body: (borrowing JavaScriptBorrowedValue) throws -> R
 ) rethrows -> R {
   // `withUnsafeBytes(of:)` rather than `withUnsafePointer(to:)`; see `JavaScriptValue.withUnsafePointee(_:)`.
   return try withUnsafeBytes(of: value) { bytes in
@@ -448,7 +445,7 @@ internal func withUnowned<R>(
       )
     }
     let pointer = baseAddress.assumingMemoryBound(to: facebook.jsi.Value.self)
-    return try body(JavaScriptUnownedValue(jsiRuntime, pointer))
+    return try body(JavaScriptBorrowedValue(jsiRuntime, pointer))
   }
 }
 
